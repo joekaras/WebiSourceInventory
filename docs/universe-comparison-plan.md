@@ -225,9 +225,15 @@ Universe IDs come from `GET /universes?type=unx` or from `dataproviders.csv` (`D
 About 100 pairs means a pairs file, not hand-typed IDs. `universe_pairs.csv`:
 `SourceUniverseId, TargetUniverseId, Name` (the name is a label for reports). Add a `--list-universes`
 mode that writes every UNX universe's ID, name and path to `universes.csv`, so the pairs file can be built
-from it in a spreadsheet. If the Snowflake universes follow a naming rule (for example the Oracle name with
-a suffix), add `--pair-by-name SUFFIX` to build the pairs file automatically and report universes left
-unpaired.
+from it in a spreadsheet.
+
+Universe names do **not** follow the documents' `_SF` rule, so pair universes from the document pairs
+instead: add `--from-document-pairs out/document_pairs.csv`. For each document pair, read the UNX data
+providers of both documents (`dataproviders.csv`, `DataSourceId`) and pair the Oracle document's universe
+with the `_SF` document's universe, provider by provider. Count how many document pairs support each
+universe pair. Write `universe_pairs.csv`, and report as Review any Oracle universe that maps to more than
+one Snowflake universe (or the reverse), since the mapping is meant to be one-to-one; the count shows which
+one most documents use. Universes used by no paired document are listed but not compared.
 
 A failure on one pair is recorded in `universe_findings.csv` and the run continues with the next pair.
 
@@ -575,9 +581,10 @@ The assistant cannot see the server or the Client Tools. It can only work from w
 
 Answered in December 2026; see section 0. Copied universes, one-to-one, same names, about 100 pairs and
 thousands of documents. Still to find out on the real system: whether the Snowflake data foundation is
-single-source and uses ANSI-92 joins (it decides how joins are written and matched in Part D), and whether
-the Snowflake universe names follow the same `_SF` rule as documents (then `--pair-by-name _SF` builds
-`universe_pairs.csv`).
+single-source and uses ANSI-92 joins (it decides how joins are written and matched in Part D).
+
+Universe names do not use the `_SF` suffix, so universe pairs are derived from the document pairs
+(section 7, Pairs file).
 
 Answered later the same day: the project only compares. Documents are paired by name, `report1` with
 `report1_SF`; nothing is migrated (section 0).
