@@ -1,6 +1,7 @@
 # Build output
 bin/
 obj/
+java/target/
 .vs/
 *.user
 

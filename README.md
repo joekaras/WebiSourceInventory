@@ -9,6 +9,7 @@ Snowflake-based ones (BI platform 4.3 SP2), and for checking that the moved docu
 |---|---|
 | `src/WebiSourceInventory` | The tool: inventory, clone, remap, inspect and verify, through the BI REST API. Start with its [README](src/WebiSourceInventory/README.md). |
 | `tests/WebiSourceInventory.Tests` | xUnit tests for the parts of the tool that need no server. |
+| `java` | The same tool in Java (17 or later, no dependencies): every command, option and output file of the C# version. See its [README](java/README.md). |
 | `docs` | [universe-comparison-plan.md](docs/universe-comparison-plan.md): the plan for comparing each Oracle WebI document with its `_SF` Snowflake version (read-only, with suggestions), for comparing the universes themselves, and for the first run against a real server. Not built yet. |
 
 ## Build and test
@@ -21,6 +22,8 @@ dotnet test
 ```
 
 Both use `WebiSourceInventory.sln` and need a .NET SDK, version 8 or later. The tests need the xUnit packages from NuGet.
+
+The Java version builds on its own with Maven: `cd java` then `mvn package`. See [java/README.md](java/README.md).
 
 ## Run
 
