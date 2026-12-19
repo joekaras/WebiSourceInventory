@@ -1,8 +1,12 @@
 # WebiSourceInventory
 
-Moves Web Intelligence documents from an Oracle-based UNX universe to a Snowflake-based UNX universe,
-in five stages, through the BI platform's Raylight REST API. Originals are never modified: every change
-is made to a copy.
+Compares each Web Intelligence document built on an Oracle universe with its Snowflake version, through the
+BI platform's Raylight REST API: how the two render side by side, every difference in data, displayed values,
+layout, colours, charts and SQL, and a suggested fix for each. Pairs are found by name: `report1` (Oracle) and
+`report1_SF` (Snowflake). Neither document is ever changed; `verify` refreshes copies of both.
+
+**Compare-only workflow:** `pair`, then `inspect`, then `verify`. Stages 0 to 2 (inventory, clone, remap) are
+from an earlier migration workflow; they still work but are not needed when the `_SF` documents already exist.
 
 **Status of the latest additions.** The checks added to stages 4 and 5 in December 2026 (generated and
 free-hand SQL, query definitions, layout and cell formulas, merged dimensions, input controls, report filters,
@@ -11,7 +15,7 @@ built from the examples in the REST guide. See [Unverified](#unverified) before 
 
 ## Scope
 
-- Only **UNX** data providers are moved. Free-hand SQL, UNV, Excel and other providers are listed but left alone.
+- Stage 2 moves only **UNX** data providers. Free-hand SQL, UNV, Excel and other providers are listed but left alone.
 - Free-hand SQL is **checked, not converted**: stage 4 shows each statement, says whether it still runs on the
   original connection and lists the Oracle syntax in it; stage 5 compares its rows. Rewriting it is manual.
 - Written against SAP's "Business Intelligence Platform RESTful Web Service Developer Guide for Web
@@ -24,15 +28,37 @@ built from the examples in the REST guide. See [Unverified](#unverified) before 
 
 | Stage | Command | What it does | Changes on the server |
 |---|---|---|---|
+| P | `pair` | Pairs each Oracle document with its `_SF` Snowflake version by name | None |
 | 0 | *(none)* | Inventory: lists providers, proposes the object mapping, rates colour risk, classifies each document | None |
 | 1 | `clone` | Copies Auto and Manual documents into a migration folder | Creates copies (`--apply`) |
 | 2 | `remap` | Repoints the UNX providers of the Auto clones and saves them | Modifies clones (`--apply`) |
-| 4 | `inspect` | Compares each remapped clone with its original, without running it: structure, formulas, SQL | None |
-| 5 | `verify` | Refreshes a baseline copy and the clone, compares data, displayed values, colours, charts, PDF | Creates baseline copies; runs queries (`--apply`) |
+| 4 | `inspect` | Compares each pair without running it: structure, formulas, SQL; suggests fixes | None |
+| 5 | `verify` | Refreshes copies of both documents of each pair, compares data, displayed values, colours, charts, PDF; suggests fixes | Creates scratch copies; runs queries (`--apply`) |
 
 There is no stage 3. It was planned for rewriting free-hand SQL, which is out of scope.
 
-Stages 1, 2 and 5 are **dry runs unless `--apply` is given**. Stages 0 and 4 only read.
+Stages 1, 2 and 5 are **dry runs unless `--apply` is given**. `pair` and stages 0 and 4 only read.
+
+`inspect` and `verify` read their pairs from `--pairs` (default: `document_pairs.csv` in `--out` if it exists,
+otherwise stage 2's `remap_results.csv`). In their output, *original* and *baseline* mean the Oracle side and
+*clone* means the Snowflake side.
+
+## Pair: find the Oracle and Snowflake versions
+
+```bash
+dotnet run -- pair --base-url http://SERVER:6405/biprws --user NAME [--suffix _SF] [--folder-ids ID,ID]
+```
+
+Lists the documents (only those directly in `--folder-ids`, if given) and pairs `X` with `X` + suffix. Names
+must match exactly. Read-only.
+
+| File | Contents |
+|---|---|
+| `document_pairs.csv` | `SourceId, CloneId, Status (Paired), SourceName, TargetName, SourceFolderId, TargetFolderId` |
+| `unpaired.csv` | Every document not paired, with a reason: `NoSnowflakeVersion`, `NoOracleVersion`, `NearMatch` (a name that differs only in letter case or surrounding spaces; never paired automatically), `DuplicateName` (two documents with the same name, so the pair is ambiguous) |
+
+`document_pairs.csv` can be edited by hand: delete rows to compare fewer documents, or add a pair the names
+did not find.
 
 ## Common options
 
@@ -167,8 +193,8 @@ Output:
 
 | File | Contents |
 |---|---|
-| `inspect_summary.csv` | Verdict per clone: `Clean`, `Review`, `Problems`, `Error` |
-| `inspect_findings.csv` | One row per finding, with a count and up to three sample lines |
+| `inspect_summary.csv` | Verdict per pair, with both names: `Clean`, `Review`, `Problems`, `Error` |
+| `inspect_findings.csv` | One row per finding, with a count and up to three sample lines, and a `Suggestion` (see below) |
 | `inspect_details.csv` | Every line that exists on one side only, for Layout, Formula, Query, Link, InputControl, Filter, Palette |
 | `inspect_sql.csv` | One row per statement: both data source IDs, the original's SQL, the clone's SQL, Oracle syntax found in the clone's |
 | `inspect_sql/<sourceId>/` | `<provider>.original.sql` and `<provider>.clone.sql`, to open as a pair in a diff tool |
@@ -176,18 +202,26 @@ Output:
 
 The SQL files contain table and column names, and literals from query filters; handle them like the reports.
 
+**Suggestions** (`Suggestions.cs`) are fixed advice per kind of finding, written next to it; the tool never
+applies them. For SQL they name the Snowflake form of each Oracle construct found (for example `ROWNUM` to
+`LIMIT` or `ROW_NUMBER()`, `(+)` to an ANSI outer join, `SYSDATE` to `CURRENT_DATE`). For displayed values in
+`verify_cell_diffs.csv` the suggestion comes from the two values: trailing spaces only (former `CHAR`),
+letter case, empty on one side (NULL handling), rounding (column precision), a time shift (time zone or
+timestamp type), or a real difference to trace.
+
 ## Stage 5: verify
 
 ```bash
 dotnet run -- verify --base-url http://SERVER:6405/biprws --user NAME --target-folder-id FOLDER_ID --pdf
 ```
 
-For each `Remapped` clone:
+For each pair:
 
-1. Copies the original into the target folder as a **baseline** (recorded in `baseline_map.csv`, reused later).
-   The original itself is never refreshed, because the guide is inconsistent on whether closing a refreshed
-   document discards or keeps the change (8.1.10).
-2. Refreshes the baseline and the clone, answering each prompt or context with its previous value (8.10.2).
+1. Copies **both** documents into the target folder, a scratch folder (recorded in `baseline_map.csv`, one row
+   per copied document, and reused on a re-run). Neither document of the pair is ever refreshed, because the
+   guide is inconsistent on whether closing a refreshed document discards or keeps the change (8.1.10). The
+   copies can be deleted once the run is reviewed.
+2. Refreshes the two copies, answering each prompt or context with its previous value (8.10.2).
 3. Downloads every UNX and free-hand SQL provider's rows from both (8.6.9) and compares them as unordered sets.
 4. Exports every report tab as HTML from both (8.2.9.1), saves the files under `verify_html/`, and compares
    how often each colour is used.
@@ -195,8 +229,13 @@ For each `Remapped` clone:
    displayed values cell by cell, in display order. This is where variables, totals and breaks are checked.
 6. Exports every chart as a PNG from both (8.4.12) and compares the image bytes.
 7. With `--pdf`: exports every report tab as PDF from both and compares the page counts.
-8. Writes `verify_html/<sourceId>/side_by_side.html`: baseline and clone next to each other for each
-   report tab, its PDF and its charts.
+8. Writes `verify_html/<sourceId>/side_by_side.html`: the Oracle and Snowflake versions next to each other for
+   each report tab, its PDF and its charts.
+9. After the last pair, writes `verify_html/index.html`: every pair with its verdict, worst first, linking to
+   its side-by-side page.
+
+`verify_data.csv`, `verify_colours.csv`, `verify_cell_diffs.csv`, `verify_charts.csv` and `verify_pdf.csv`
+each end with a `Suggestion` column.
 
 Data results in `verify_data.csv`:
 
@@ -230,7 +269,7 @@ per report tab: `SamePageCount`, `PageCountDiffers` (review) or `PagesNotCounted
 the page count only; the look is for a person to judge in `side_by_side.html`.
 
 `verify_colours.csv` lists every colour whose usage count differs between the two exports, plus text and
-prompt-answer differences. `verify_summary.csv` has one verdict per clone: `Match`, `Review`, `Different`,
+prompt-answer differences. `verify_summary.csv` has one verdict per pair, with both names and both copy IDs: `Match`, `Review`, `Different`,
 `NotCompared` (a refresh needed an answer with no previous value) or `Error`.
 
 A refresh runs the document's real queries on Oracle and on Snowflake. The saved HTML, CSV, PNG and PDF files
@@ -242,15 +281,18 @@ The comparison assumes both databases hold the same data when the two refreshes 
 ## How the stages link
 
 ```
-stage 0  ->  documents.csv  ->  stage 1  ->  clone_map.csv  ->  stage 2  ->  remap_results.csv  ->  stage 4
-                    \_______________________________________________/                \________->  stage 5  ->  baseline_map.csv
+compare only:  pair  ->  document_pairs.csv  ->  stage 4 (inspect)
+                                            \->  stage 5 (verify)  ->  baseline_map.csv, verify_html/index.html
+
+migration:     stage 0  ->  documents.csv  ->  stage 1  ->  clone_map.csv  ->  stage 2  ->  remap_results.csv  ->  stages 4 and 5
 ```
 
 `documents.csv` is the only place readiness is recorded. You can edit or filter it by hand before stage 1.
 
 ## Safety properties
 
-- Originals receive only GET requests, the close request that follows them, and the copy request.
+- Both documents of a pair receive only GET requests, the close request that follows them, and the copy request.
+  Refreshes happen on copies in the folder given to `verify`.
 - Stage 2 modifies only document IDs listed as clones in `clone_map.csv`.
 - Every document the tool opens is closed again in a `finally` block.
 - CSV output guards against spreadsheet formula injection: values starting with `=`, `+`, `-` or `@` get a
@@ -261,6 +303,11 @@ stage 0  ->  documents.csv  ->  stage 1  ->  clone_map.csv  ->  stage 2  ->  rem
 These came from the guide or from assumptions, and need checking on the first real run:
 
 - The logon response format on your server.
+- Whether `GET /documents` returns every document with its name and `folderId` for your user. `pair` relies on
+  it; a document it does not list shows up in neither file.
+- Whether each `_SF` document was made from a copy of its Oracle document. Then element and block IDs match
+  and stage 4's layout comparison lines up; if the `_SF` documents were rebuilt by hand, expect every layout
+  line to differ (see the two ID items below).
 - Whether a `.unx` provider's dictionary `dataSourceObjectId` equals the mapping's source ID. If not, the
   name columns in `mappings.csv` are blank and colour risks are not tied to mapping status.
 - What a copy carries (security, schedules, instances). The guide does not say.
@@ -311,6 +358,18 @@ dotnet test
 ```
 
 ## Suggested first run
+
+Compare only (the `_SF` documents already exist):
+
+1. `pair` with `--folder-ids` of one small folder. Read `unpaired.csv`, then cut `document_pairs.csv` down to
+   two or three pairs.
+2. Stage 4 with `--deep`. Open one pair from `inspect_layout/` in a diff tool. If an untouched report shows
+   every line as different, IDs are not stable across documents; say so before using the Layout findings.
+3. Stage 5 dry run, then `--apply --pdf` with an empty scratch folder. Open `verify_html/index.html` and one
+   `side_by_side.html`, and check that the colour counts, cell differences, chart results and suggestions
+   reflect what you see.
+
+Migration workflow:
 
 1. Stage 0 with a short `ids.txt`. Check that names appear in `mappings.csv` and `AlertersInspected` is `Y`.
 2. Stage 1 dry run, then `--apply`. Open one copy by hand and check what it carried.

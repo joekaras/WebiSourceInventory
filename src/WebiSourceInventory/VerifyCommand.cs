@@ -1,16 +1,17 @@
 namespace WebiSourceInventory;
 
 /// <summary>
-/// Stage 5: refreshes a baseline copy of the original (still on the source universe) and the remapped
-/// clone, then compares the data each provider returned, the values each report displays, the colours
-/// it renders, its chart images and, with --pdf, its PDF.
+/// Stage 5: for each pair, copies the Oracle document and its Snowflake version into a scratch folder,
+/// refreshes the two copies, then compares the data each provider returned, the values each report
+/// displays, the colours it renders, its chart images and, with --pdf, its PDF.
 ///
-/// The original itself is never refreshed. The guide is inconsistent on whether closing a modified
-/// document discards or keeps the change (8.1.10), so the refresh is done on a second copy instead.
+/// Neither document of a pair is ever refreshed or saved. The guide is inconsistent on whether closing a
+/// modified document discards or keeps the change (8.1.10), so every refresh is done on a copy.
 /// Dry run unless --apply is given: a refresh runs the document's queries on both databases.
 /// </summary>
 public static class VerifyCommand
 {
+    /// <summary>baseline_map.csv: one scratch copy per document. SourceId is the document that was copied (Oracle or Snowflake).</summary>
     private static readonly string[] BaselineHeader = ["SourceId", "BaselineId", "FolderId", "CreatedUtc"];
 
     /// <summary>Everything read from one refreshed document. Report-level dictionaries are keyed by report name.</summary>
@@ -59,45 +60,45 @@ public static class VerifyCommand
                 Usage:
                   WebiSourceInventory verify --base-url http://server:6405/biprws --user NAME
                                              --target-folder-id ID
-                                             [--remap-results out/remap_results.csv]
+                                             [--pairs out/document_pairs.csv]
                                              [--auth secEnterprise] [--out DIR] [--apply] [--pdf]
 
-                  For every clone marked Remapped: copies the original into --target-folder-id as a baseline,
-                  refreshes the baseline and the clone with their previous prompt answers, and compares
-                  provider data, displayed cell values, report colours and chart images. The original is
-                  never refreshed.
-                  --apply   Create the baseline copies and run the refreshes. Without it only the plan is printed.
+                  For every pair in --pairs: copies the Oracle document and its Snowflake version into
+                  --target-folder-id (a scratch folder), refreshes both copies with their previous prompt
+                  answers, and compares provider data, displayed cell values, report colours and chart images.
+                  The documents themselves are never refreshed or changed. Copies are reused on a re-run.
+                  --pairs   Written by the pair command. Default: document_pairs.csv in --out if it exists,
+                            else stage 2's remap_results.csv (also accepted as --remap-results).
+                  --apply   Create the copies and run the refreshes. Without it only the plan is printed.
                   --pdf     Also export every report tab as PDF from both and compare the page counts.
                   Writes to --out: verify_summary.csv, verify_data.csv, verify_cells.csv, verify_cell_diffs.csv,
-                  verify_colours.csv, verify_charts.csv, verify_pdf.csv, and per document the exports plus a
-                  side_by_side.html page under verify_html.
+                  verify_colours.csv, verify_charts.csv, verify_pdf.csv (each difference with a suggested fix),
+                  per pair the exports plus a side_by_side.html page under verify_html, and verify_html/index.html
+                  listing every pair, worst first.
                 """);
             return 2;
         }
 
         var outDir = map.GetValueOrDefault("out", "out");
-        var resultsPath = map.GetValueOrDefault("remap-results", Path.Combine(outDir, "remap_results.csv"));
+        var resultsPath = PairsFile.Resolve(map, outDir);
         var baselinePath = Path.Combine(outDir, "baseline_map.csv");
 
-        var pairs = Cli.ReadCsv(resultsPath)
-            .Where(r => r.GetValueOrDefault("Status") == "Remapped")
-            .Select(r => (SourceId: int.Parse(r["SourceId"]), CloneId: int.Parse(r["CloneId"])))
-            .Distinct().ToList();
+        var pairs = PairsFile.Read(resultsPath);
         var baselines = File.Exists(baselinePath)
             ? Cli.ReadCsv(baselinePath).GroupBy(r => r["SourceId"]).ToDictionary(g => int.Parse(g.Key), g => int.Parse(g.First()["BaselineId"]))
             : [];
 
-        Console.WriteLine($"{pairs.Count} remapped clone(s) to verify; {pairs.Count(p => !baselines.ContainsKey(p.SourceId))} baseline copy(ies) to create in folder {folderId}.");
+        var toCopy = pairs.SelectMany(p => new[] { p.SourceId, p.CloneId }).Distinct().Count(id => !baselines.ContainsKey(id));
+        Console.WriteLine($"{pairs.Count} pair(s) from {Path.GetFileName(resultsPath)} to verify; {toCopy} scratch copy(ies) to create in folder {folderId}.");
         if (!apply)
         {
-            foreach (var (sourceId, cloneId) in pairs)
+            string Plan(int id) => baselines.TryGetValue(id, out var b) ? $"reuse copy {b}" : "copy";
+            foreach (var (sourceId, cloneId, _, _) in pairs)
             {
-                Console.WriteLine($"[DRY RUN] source {sourceId}: " +
-                                  (baselines.TryGetValue(sourceId, out var b) ? $"reuse baseline {b}" : "copy to a new baseline") +
-                                  $", refresh it and clone {cloneId}, compare");
+                Console.WriteLine($"[DRY RUN] Oracle {sourceId}: {Plan(sourceId)}; Snowflake {cloneId}: {Plan(cloneId)}; refresh both copies, compare");
             }
 
-            Console.WriteLine("Dry run: nothing was sent to the server. Add --apply to copy, refresh and compare.");
+            Console.WriteLine("Dry run: nothing was sent to the server. Add --apply to copy, refresh the copies and compare.");
             return 0;
         }
 
@@ -121,29 +122,44 @@ public static class VerifyCommand
         var cellDiffRows = new List<string[]>();
         var chartRows = new List<string[]>();
         var pdfRows = new List<string[]>();
+        var index = new List<IndexEntry>();
+
+        // One scratch copy per document, recorded as soon as it exists so a re-run reuses it.
+        async Task<int> CopyAsync(int documentId, string name)
+        {
+            if (!baselines.TryGetValue(documentId, out var copyId))
+            {
+                copyId = int.Parse(await client.CopyDocumentAsync(documentId, $"{(name.Length > 0 ? name : documentId.ToString())} (compare copy)", folderId, cts.Token));
+                baselines[documentId] = copyId;
+                Cli.AppendCsvRow(baselinePath, BaselineHeader, [documentId.ToString(), copyId.ToString(), folderId, DateTime.UtcNow.ToString("o")]);
+            }
+
+            return copyId;
+        }
+
         try
         {
-            foreach (var (sourceId, cloneId) in pairs)
+            foreach (var (sourceId, cloneId, sourceName, targetName) in pairs)
             {
                 cts.Token.ThrowIfCancellationRequested();
                 var verdict = "NotCompared";
                 var detail = string.Empty;
                 var baselineId = 0;
+                var cloneCopyId = 0;
                 try
                 {
-                    if (!baselines.TryGetValue(sourceId, out baselineId))
-                    {
-                        baselineId = int.Parse(await client.CopyDocumentAsync(sourceId, $"{sourceId} (baseline)", folderId, cts.Token));
-                        baselines[sourceId] = baselineId;
-                        Cli.AppendCsvRow(baselinePath, BaselineHeader, [sourceId.ToString(), baselineId.ToString(), folderId, DateTime.UtcNow.ToString("o")]);
-                    }
+                    baselineId = await CopyAsync(sourceId, sourceName);
+                    cloneCopyId = await CopyAsync(cloneId, targetName);
 
                     var baseline = await RefreshAndReadAsync(client, baselineId, pdf, cts.Token);
-                    var clone = await RefreshAndReadAsync(client, cloneId, pdf, cts.Token);
+                    var clone = await RefreshAndReadAsync(client, cloneCopyId, pdf, cts.Token);
                     (verdict, detail) = Compare(sourceId, cloneId, baseline, clone, outDir, dataRows, colourRows);
                     if (verdict != "NotCompared")
                     {
-                        var (different, review) = CompareOutput(sourceId, cloneId, baseline, clone, outDir, cellRows, cellDiffRows, chartRows, pdfRows);
+                        var title = sourceName.Length > 0 && targetName.Length > 0
+                            ? $"{sourceName} (Oracle, {sourceId}) and {targetName} (Snowflake, {cloneId})"
+                            : $"Document {sourceId} (Oracle) and {cloneId} (Snowflake)";
+                        var (different, review) = CompareOutput(sourceId, cloneId, title, baseline, clone, outDir, cellRows, cellDiffRows, chartRows, pdfRows);
                         (verdict, detail) = Merge(verdict, detail, different, review);
                     }
                 }
@@ -157,8 +173,10 @@ public static class VerifyCommand
                     detail = ex.Message;
                 }
 
-                Console.WriteLine($"[{verdict.ToUpperInvariant()}] clone {cloneId} (source {sourceId}, baseline {baselineId}): {detail}");
-                summary.Add([sourceId.ToString(), baselineId.ToString(), cloneId.ToString(), verdict, detail]);
+                Console.WriteLine($"[{verdict.ToUpperInvariant()}] {(sourceName.Length > 0 ? sourceName + " " : string.Empty)}Oracle {sourceId} / Snowflake {cloneId} (copies {baselineId}, {cloneCopyId}): {detail}");
+                summary.Add([sourceId.ToString(), baselineId.ToString(), cloneId.ToString(), cloneCopyId.ToString(), sourceName, targetName, verdict, detail]);
+                var page = Path.Combine(outDir, "verify_html", sourceId.ToString(), "side_by_side.html");
+                index.Add(new IndexEntry(sourceId, cloneId, sourceName, targetName, verdict, detail, File.Exists(page) ? $"{sourceId}/side_by_side.html" : null));
             }
         }
         finally
@@ -167,21 +185,29 @@ public static class VerifyCommand
             catch (Exception ex) { Console.Error.WriteLine($"[WARN] Logoff failed: {ex.Message}"); }
         }
 
-        Cli.WriteCsv(Path.Combine(outDir, "verify_summary.csv"), ["SourceId", "BaselineId", "CloneId", "Verdict", "Detail"], summary);
+        Cli.WriteCsv(Path.Combine(outDir, "verify_summary.csv"),
+            ["SourceId", "BaselineId", "CloneId", "CloneCopyId", "SourceName", "TargetName", "Verdict", "Detail"], summary);
         Cli.WriteCsv(Path.Combine(outDir, "verify_data.csv"),
-            ["SourceId", "CloneId", "Provider", "Flow", "Result", "BaselineRows", "CloneRows", "OnlyInBaseline", "OnlyInClone", "Sample", "Type", "SameDataSource"], dataRows);
+            ["SourceId", "CloneId", "Provider", "Flow", "Result", "BaselineRows", "CloneRows", "OnlyInBaseline", "OnlyInClone", "Sample", "Type", "SameDataSource", "Suggestion"],
+            dataRows.Select(r => (string[])[.. r, Suggestions.ForData(r[4], r[9])]));
         Cli.WriteCsv(Path.Combine(outDir, "verify_colours.csv"),
-            ["SourceId", "CloneId", "Report", "Check", "Item", "Baseline", "Clone"], colourRows);
+            ["SourceId", "CloneId", "Report", "Check", "Item", "Baseline", "Clone", "Suggestion"],
+            colourRows.Select(r => (string[])[.. r, Suggestions.ForColour(r[3])]));
         Cli.WriteCsv(Path.Combine(outDir, "verify_cells.csv"),
             ["SourceId", "CloneId", "Report", "Format", "Result", "BaselineRows", "CloneRows", "DifferentRows", "OnlyInBaseline", "OnlyInClone", "DiffsTruncated", "Note"], cellRows);
         Cli.WriteCsv(Path.Combine(outDir, "verify_cell_diffs.csv"),
-            ["SourceId", "CloneId", "Report", "Kind", "Row", "Column", "Baseline", "Clone"], cellDiffRows);
+            ["SourceId", "CloneId", "Report", "Kind", "Row", "Column", "Baseline", "Clone", "Suggestion"],
+            cellDiffRows.Select(r => (string[])[.. r, Suggestions.ForCell(r[3], r[6], r[7])]));
         Cli.WriteCsv(Path.Combine(outDir, "verify_charts.csv"),
-            ["SourceId", "CloneId", "Report", "ElementId", "Chart", "Result", "Note"], chartRows);
+            ["SourceId", "CloneId", "Report", "ElementId", "Chart", "Result", "Note", "Suggestion"],
+            chartRows.Select(r => (string[])[.. r, r[5] == "Differs" ? Suggestions.ForChart : string.Empty]));
         Cli.WriteCsv(Path.Combine(outDir, "verify_pdf.csv"),
-            ["SourceId", "CloneId", "Report", "Result", "BaselinePages", "ClonePages", "BaselineBytes", "CloneBytes", "Note"], pdfRows);
-        Console.WriteLine($"Wrote verify_summary.csv, verify_data.csv, verify_cells.csv, verify_cell_diffs.csv, verify_colours.csv, verify_charts.csv and verify_pdf.csv to {Path.GetFullPath(outDir)}");
-        return summary.Any(s => s[3] is "Different" or "Error" or "NotCompared") ? 1 : 0;
+            ["SourceId", "CloneId", "Report", "Result", "BaselinePages", "ClonePages", "BaselineBytes", "CloneBytes", "Note", "Suggestion"],
+            pdfRows.Select(r => (string[])[.. r, r[3] == "PageCountDiffers" ? Suggestions.ForPdf : string.Empty]));
+        Directory.CreateDirectory(Path.Combine(outDir, "verify_html"));
+        File.WriteAllText(Path.Combine(outDir, "verify_html", "index.html"), IndexPage.Build("Oracle and Snowflake versions compared", index));
+        Console.WriteLine($"Wrote verify_summary.csv, verify_data.csv, verify_cells.csv, verify_cell_diffs.csv, verify_colours.csv, verify_charts.csv, verify_pdf.csv and verify_html/index.html to {Path.GetFullPath(outDir)}");
+        return summary.Any(s => s[6] is "Different" or "Error" or "NotCompared") ? 1 : 0;
     }
 
     /// <summary>
@@ -357,7 +383,7 @@ public static class VerifyCommand
     /// differences and how many items to review it found.
     /// </summary>
     private static (int Different, int Review) CompareOutput(
-        int sourceId, int cloneId, Refreshed baseline, Refreshed clone, string outDir,
+        int sourceId, int cloneId, string title, Refreshed baseline, Refreshed clone, string outDir,
         List<string[]> cellRows, List<string[]> cellDiffRows, List<string[]> chartRows, List<string[]> pdfRows)
     {
         var different = 0;
@@ -456,7 +482,7 @@ public static class VerifyCommand
                 charts));
         }
 
-        File.WriteAllText(Path.Combine(dir, "side_by_side.html"), SideBySidePage.Build($"Document {sourceId}: baseline and clone {cloneId}", pages));
+        File.WriteAllText(Path.Combine(dir, "side_by_side.html"), SideBySidePage.Build(title, pages));
         return (different, review);
     }
 

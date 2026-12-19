@@ -1,7 +1,7 @@
 namespace WebiSourceInventory;
 
 /// <summary>
-/// Stage 4: compares each remapped clone with its original and reports what differs: objects, variables,
+/// Stage 4: compares each Snowflake document (a pair from the pair command, or a remapped clone) with its Oracle original and reports what differs: objects, variables,
 /// alerters, colours, generated and free-hand SQL, query definitions, layout, cell formulas, merged
 /// dimensions, input controls and report filters.
 /// Read-only: both documents are opened with GETs and closed again; nothing is changed or patched.
@@ -24,15 +24,18 @@ public static class InspectCommand
                 """
                 Usage:
                   WebiSourceInventory inspect --base-url http://server:6405/biprws --user NAME
-                                              [--remap-results out/remap_results.csv] [--char-objects-file FILE]
+                                              [--pairs out/document_pairs.csv] [--char-objects-file FILE]
                                               [--auth secEnterprise] [--out DIR] [--deep]
 
-                  Compares every clone marked Remapped in remap_results.csv with its original.
+                  Compares every pair in --pairs: the Oracle document with its Snowflake (_SF) version.
+                  --pairs              Written by the pair command. Default: document_pairs.csv in --out if it
+                                       exists, else stage 2's remap_results.csv (also accepted as --remap-results).
                   --char-objects-file  Object names (one per line) that were CHAR columns in Oracle. Variables and
                                        colour rules that use them are flagged for review.
                   --deep               Also compare the static colours of every report element. Asks the server for
                                        full element details (allInfo=true), one request per report tab.
-                  Writes to --out: inspect_summary.csv, inspect_findings.csv, inspect_details.csv (every line that
+                  Writes to --out: inspect_summary.csv, inspect_findings.csv (with a suggested fix for each),
+                  inspect_details.csv (every line that
                   differs), inspect_sql.csv with the SQL of both sides, and the folders inspect_sql and
                   inspect_layout for a diff tool. Changes nothing on the server.
                 """);
@@ -40,16 +43,13 @@ public static class InspectCommand
         }
 
         var outDir = map.GetValueOrDefault("out", "out");
-        var resultsPath = map.GetValueOrDefault("remap-results", Path.Combine(outDir, "remap_results.csv"));
+        var resultsPath = PairsFile.Resolve(map, outDir);
         var charObjects = map.TryGetValue("char-objects-file", out var charFile)
             ? File.ReadLines(charFile).Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var pairs = Cli.ReadCsv(resultsPath)
-            .Where(r => r.GetValueOrDefault("Status") == "Remapped")
-            .Select(r => (SourceId: int.Parse(r["SourceId"]), CloneId: int.Parse(r["CloneId"])))
-            .Distinct().ToList();
-        Console.WriteLine($"{pairs.Count} remapped clone(s) to inspect{(deep ? " (deep)" : string.Empty)}.");
+        var pairs = PairsFile.Read(resultsPath);
+        Console.WriteLine($"{pairs.Count} pair(s) from {Path.GetFileName(resultsPath)} to inspect{(deep ? " (deep)" : string.Empty)}.");
         if (pairs.Count == 0)
         {
             return 0;
@@ -69,7 +69,7 @@ public static class InspectCommand
         var sqlRows = new List<string[]>();
         try
         {
-            foreach (var (sourceId, cloneId) in pairs)
+            foreach (var (sourceId, cloneId, sourceName, targetName) in pairs)
             {
                 cts.Token.ThrowIfCancellationRequested();
                 string verdict;
@@ -103,11 +103,11 @@ public static class InspectCommand
                                   (error.Length > 0 ? error : $"{findings.Count(f => f.Severity == "High")} high, {findings.Count(f => f.Severity == "Review")} review"));
                 summary.Add(
                 [
-                    sourceId.ToString(), cloneId.ToString(), verdict,
+                    sourceId.ToString(), cloneId.ToString(), sourceName, targetName, verdict,
                     findings.Count(f => f.Severity == "High").ToString(), findings.Count(f => f.Severity == "Review").ToString(),
                     findings.Count(f => f.Severity == "Info").ToString(), deep ? "Y" : "N", error,
                 ]);
-                rows.AddRange(findings.Select(f => new[] { sourceId.ToString(), cloneId.ToString(), f.Severity, f.Area, f.Item, f.Detail }));
+                rows.AddRange(findings.Select(f => new[] { sourceId.ToString(), cloneId.ToString(), f.Severity, f.Area, f.Item, f.Detail, Suggestions.For(f) }));
             }
         }
         finally
@@ -117,15 +117,15 @@ public static class InspectCommand
         }
 
         Cli.WriteCsv(Path.Combine(outDir, "inspect_summary.csv"),
-            ["SourceId", "CloneId", "Verdict", "High", "Review", "Info", "StaticColoursCompared", "Error"], summary);
+            ["SourceId", "CloneId", "SourceName", "TargetName", "Verdict", "High", "Review", "Info", "StaticColoursCompared", "Error"], summary);
         Cli.WriteCsv(Path.Combine(outDir, "inspect_findings.csv"),
-            ["SourceId", "CloneId", "Severity", "Area", "Item", "Detail"], rows);
+            ["SourceId", "CloneId", "Severity", "Area", "Item", "Detail", "Suggestion"], rows);
         Cli.WriteCsv(Path.Combine(outDir, "inspect_details.csv"),
             ["SourceId", "CloneId", "Area", "Item", "Side", "Line"], detailRows);
         Cli.WriteCsv(Path.Combine(outDir, "inspect_sql.csv"),
             ["SourceId", "CloneId", "Provider", "Kind", "Statement", "OriginalDataSource", "CloneDataSource", "OriginalSql", "CloneSql", "OracleSyntaxInClone"], sqlRows);
         Console.WriteLine($"Wrote inspect_summary.csv, inspect_findings.csv, inspect_details.csv and inspect_sql.csv to {Path.GetFullPath(outDir)}");
-        return summary.Any(s => s[2] is "Problems" or "Error") ? 1 : 0;
+        return summary.Any(s => s[4] is "Problems" or "Error") ? 1 : 0;
     }
 
     /// <summary>

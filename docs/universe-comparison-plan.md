@@ -1,7 +1,7 @@
 # Plan: compare Oracle and Snowflake WebI documents, and their universes
 
-Status: **not started**. Written 18 December 2026. Nothing described here exists in the code yet, except
-where a section says "already built".
+Status: **Part P, suggestions, the index page and the verify change are built** (19 December 2026; tested
+without a server, 227 tests). Parts A to D are not started. Sections say "already built" where that applies.
 
 This plan is meant to be picked up on a different machine from the one the tool was written on: one with
 a licensed SAP BusinessObjects BI 4.3 installation to test against. It assumes nothing beyond this
@@ -82,7 +82,7 @@ machine is the first place that is possible.
 
 | Step | Part | Outcome |
 |---|---|---|
-| 1 | Machine set-up (section 5) | Repository builds, 190 tests pass, server reachable |
+| 1 | Machine set-up (section 5) | Repository builds, 227 tests pass, server reachable |
 | 2 | P (section 6) | `pair` lists every `report1` / `report1_SF` pair and every document left unpaired |
 | 3 | A (section 6) | Existing `inspect` and `verify` checked against the real server on a few pairs; README "Unverified" list resolved. **This is the main deliverable.** |
 | 4 | A, at scale (section 6) | Document comparison run over a whole universe's documents, then all of them |
@@ -98,7 +98,7 @@ Steps 2 to 5 do not need the Client Tools, and none of them change anything on t
 
 - [ ] Git, and a clone of this repository.
 - [ ] .NET SDK 8 or later. Check: `dotnet --version`.
-- [ ] From the repository root: `dotnet test`. Expect `total: 190, failed: 0`.
+- [ ] From the repository root: `dotnet test`. Expect `total: 227, failed: 0`.
 - [ ] The BI REST service reachable. Check in a browser or with curl: `http://SERVER:6405/biprws/logon/long`
       should answer with a logon template (port 6405 is the default; yours may differ).
 - [ ] A BI account that can view the documents and universes involved, and a folder ID it may copy
@@ -128,7 +128,7 @@ Known set-up problems with the SDK on 4.3, and where to look:
 
 ## 6. Part P: pair the documents by name, then Part A
 
-### Part P: `pair` command (new, read-only)
+### Part P: `pair` command (read-only) — already built
 
 ```bash
 dotnet run -- pair --base-url http://SERVER:6405/biprws --user NAME --suffix _SF [--folder-id ID]
@@ -146,7 +146,7 @@ dotnet run -- pair --base-url http://SERVER:6405/biprws --user NAME --suffix _SF
 
 Pure parts with tests: the name matcher (suffix, case, duplicates, a name that itself ends in `_SF_SF`).
 
-### Suggestions
+### Suggestions — already built
 
 Every row in `inspect_findings.csv`, `verify_*.csv` and the universe findings gets a `Suggestion` column:
 a short, fixed text per kind of finding, kept in one table in the code (`Suggestions.cs`) with a test that
@@ -164,7 +164,7 @@ every finding kind has one. Examples:
 
 Suggestions are advice in the report; the tool never applies them.
 
-### Side by side
+### Side by side — index page already built
 
 `verify` already writes `verify_html/<pair>/side_by_side.html`: both versions of each report tab, PDF and
 charts next to each other, as BO renders them. Add an `index.html` listing every pair with its worst
@@ -172,9 +172,9 @@ finding, linking to each side-by-side page, so thousands of pairs can be browsed
 
 ### Part A: first real run of the existing tool
 
-Run on pairs from Part P. **Change `verify` first:** today it refreshes a copy of the original but the
-clone itself. For this project neither the original nor the `_SF` document may be touched, so `verify` must
-copy **both** into a scratch folder (`--target-folder-id`) and refresh only the copies. Refreshing runs the
+Run on pairs from Part P. **Already built:** `verify` used to refresh a copy of the original but the
+clone itself. For this project neither the original nor the `_SF` document may be touched, so `verify` now copies
+**both** into a scratch folder (`--target-folder-id`) and refreshes only the copies. Refreshing runs the
 queries against Oracle and Snowflake but changes no data. The scratch copies can be deleted afterwards.
 
 The checks added to `inspect` and `verify` in December 2026 have only run against a stand-in server.

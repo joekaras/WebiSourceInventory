@@ -237,3 +237,43 @@ public static class SideBySidePage
     /// <summary>A relative link with each path segment URL-encoded, then HTML-encoded for the attribute.</summary>
     private static string Link(string file) => WebUtility.HtmlEncode(string.Join("/", file.Split('/').Select(s => s == ".." ? s : Uri.EscapeDataString(s))));
 }
+
+/// <summary>One line of the index page: a compared pair, its verdict and where its side-by-side page is.</summary>
+public sealed record IndexEntry(int SourceId, int CloneId, string SourceName, string TargetName, string Verdict, string Detail, string? Page);
+
+/// <summary>Builds verify_html/index.html: every compared pair, worst first, linking to its side_by_side.html.</summary>
+public static class IndexPage
+{
+    /// <summary>Most serious first: Error, Different, NotCompared, Review, Match.</summary>
+    public static int Rank(string verdict) => verdict switch
+    {
+        "Error" => 0, "Different" => 1, "NotCompared" => 2, "Review" => 3, "Match" => 4, _ => 5,
+    };
+
+    public static string Build(string title, IEnumerable<IndexEntry> entries)
+    {
+        var list = entries.OrderBy(e => Rank(e.Verdict)).ThenBy(e => e.SourceName, StringComparer.Ordinal).ThenBy(e => e.SourceId).ToList();
+        var html = new StringBuilder();
+        html.Append("<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>").Append(Text(title)).Append("</title>\n<style>")
+            .Append("body{font-family:Segoe UI,Arial,sans-serif;margin:16px}table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:4px 8px;text-align:left;vertical-align:top}")
+            .Append(".Error,.Different{color:#b00020;font-weight:600}.NotCompared,.Review{color:#8a5a00}.Match{color:#1b5e20}")
+            .Append("</style></head><body>\n<h1>").Append(Text(title)).Append("</h1>\n<p>")
+            .Append(string.Join(", ", list.GroupBy(e => e.Verdict).OrderBy(g => Rank(g.Key)).Select(g => $"{g.Count()} {Text(g.Key)}")))
+            .Append("</p>\n<table><tr><th>Verdict</th><th>Oracle document</th><th>Snowflake document</th><th>Detail</th><th></th></tr>\n");
+        foreach (var e in list)
+        {
+            html.Append("<tr><td class=\"").Append(Text(e.Verdict)).Append("\">").Append(Text(e.Verdict)).Append("</td><td>")
+                .Append(Text(Label(e.SourceName, e.SourceId))).Append("</td><td>").Append(Text(Label(e.TargetName, e.CloneId))).Append("</td><td>")
+                .Append(Text(e.Detail)).Append("</td><td>")
+                .Append(e.Page is null ? string.Empty : $"<a href=\"{Link(e.Page)}\">side by side</a>").Append("</td></tr>\n");
+        }
+
+        return html.Append("</table></body></html>\n").ToString();
+    }
+
+    private static string Label(string name, int id) => name.Length > 0 ? $"{name} ({id})" : id.ToString();
+
+    private static string Text(string value) => WebUtility.HtmlEncode(value);
+
+    private static string Link(string file) => WebUtility.HtmlEncode(string.Join("/", file.Split('/').Select(Uri.EscapeDataString)));
+}

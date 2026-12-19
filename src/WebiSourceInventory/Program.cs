@@ -5,6 +5,11 @@ using WebiSourceInventory;
 // Writes four CSV files; changes nothing on the BI server.
 // "clone" as the first argument runs stage 1 instead (see CloneCommand).
 
+if (args.Length > 0 && args[0].Equals("pair", StringComparison.OrdinalIgnoreCase))
+{
+    return await PairCommand.RunAsync(args[1..]);
+}
+
 if (args.Length > 0 && args[0].Equals("clone", StringComparison.OrdinalIgnoreCase))
 {
     return await CloneCommand.RunAsync(args[1..]);
@@ -42,10 +47,11 @@ if (options is null)
           --doc-ids-file           One document ID per line. Omitted: all documents the user can see.
           Password: BO_PASSWORD environment variable, otherwise prompted. Never a command-line argument.
 
+          WebiSourceInventory pair ...    Pair each Oracle document with its Snowflake version by name (report1, report1_SF). Read-only.
           WebiSourceInventory clone ...   Stage 1: copy documents. Run "clone" with no options for its usage.
           WebiSourceInventory remap ...   Stage 2: repoint the Auto clones. Run "remap" with no options for its usage.
-          WebiSourceInventory inspect ... Stage 4: compare remapped clones with their originals: structure, formulas, SQL (read-only).
-          WebiSourceInventory verify ...  Stage 5: refresh a baseline copy and the clone, compare data, displayed values, colours, charts.
+          WebiSourceInventory inspect ... Stage 4: compare each pair without running it: structure, formulas, SQL, with suggested fixes (read-only).
+          WebiSourceInventory verify ...  Stage 5: refresh copies of both documents of each pair, compare data, displayed values, colours, charts.
         """);
     return 2;
 }
