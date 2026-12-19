@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+
+# Tool output: holds report data, SQL and prompt answers. Never commit.
+out/
+verify_html/
+inspect_sql/
+inspect_layout/
+*.bundle
+
+# Local copies of SAP's guides. They are SAP's to publish; get them from help.sap.com.
+docs/
