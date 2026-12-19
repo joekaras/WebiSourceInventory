@@ -9,7 +9,7 @@ Snowflake-based ones (BI platform 4.3 SP2), and for checking that the moved docu
 |---|---|
 | `src/WebiSourceInventory` | The tool: inventory, clone, remap, inspect and verify, through the BI REST API. Start with its [README](src/WebiSourceInventory/README.md). |
 | `tests/WebiSourceInventory.Tests` | xUnit tests for the parts of the tool that need no server. |
-| `docs` | [universe-comparison-plan.md](docs/universe-comparison-plan.md): the plan for comparing the Oracle and Snowflake universes themselves, and for the first run against a real server. Not built yet. |
+| `docs` | [universe-comparison-plan.md](docs/universe-comparison-plan.md): the plan for comparing each Oracle WebI document with its `_SF` Snowflake version (read-only, with suggestions), for comparing the universes themselves, and for the first run against a real server. Not built yet. |
 
 ## Build and test
 

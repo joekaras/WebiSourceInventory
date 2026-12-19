@@ -1,4 +1,4 @@
-# Plan: universe comparison, and first real-server run
+# Plan: compare Oracle and Snowflake WebI documents, and their universes
 
 Status: **not started**. Written 18 December 2026. Nothing described here exists in the code yet, except
 where a section says "already built".
@@ -9,10 +9,21 @@ repository.
 
 ## 0. Goal and what we know about the universes
 
-The goal is to compare each Web Intelligence document's Oracle version with its Snowflake version: data,
-layout, embedded and free-hand SQL, and data types. The existing tool already does this with `inspect` and
-`verify`. Universe comparison (Parts B to D) is a supporting aid: it explains *why* a document differs and
-finds universe-level problems once instead of document by document.
+**This project compares; it does not migrate.** Each Web Intelligence document already exists twice in
+SAP BO: the Oracle version, for example `report1`, and the Snowflake version, `report1_SF`. The tool reads
+both, shows how each renders side by side, reports every difference (data, displayed values, layout,
+colours, charts, embedded and free-hand SQL, data types) and suggests how to fix each one. It never changes
+the originals, the `_SF` documents, the universes or the data.
+
+What that means for the existing tool:
+
+- **Stages 1 (`clone`) and 2 (`remap`) are not used.** The Snowflake documents already exist. Those commands
+  stay in the code for now but are out of scope; whether to remove them is the owner's call.
+- **Pairs come from document names, not from `remap_results.csv`.** A new `pair` step (section 6, Part P)
+  writes the pairs file that `inspect` and `verify` read.
+- **Every finding gets a suggestion.** See "Suggestions" in section 6.
+- Universe comparison (Parts B to D) is a supporting aid: it explains *why* a pair differs and finds
+  universe-level problems once instead of document by document.
 
 Answers to the questions this plan first asked (December 2026):
 
@@ -72,13 +83,14 @@ machine is the first place that is possible.
 | Step | Part | Outcome |
 |---|---|---|
 | 1 | Machine set-up (section 5) | Repository builds, 190 tests pass, server reachable |
-| 2 | A (section 6) | Existing `inspect` and `verify` checked against the real server; README "Unverified" list resolved. **This is the main deliverable.** |
-| 3 | A, at scale (section 6) | Document comparison run over a whole universe's documents, then all of them |
-| 4 | B (section 7) | `universe` command compares the outlines of every pair in `universe_pairs.csv` |
-| 5 | C (section 8) | One JSON file per universe, all pairs in one run |
-| 6 | D (section 9) | `universe` command compares the JSON files and names affected documents |
+| 2 | P (section 6) | `pair` lists every `report1` / `report1_SF` pair and every document left unpaired |
+| 3 | A (section 6) | Existing `inspect` and `verify` checked against the real server on a few pairs; README "Unverified" list resolved. **This is the main deliverable.** |
+| 4 | A, at scale (section 6) | Document comparison run over a whole universe's documents, then all of them |
+| 5 | B (section 7) | `universe` command compares the outlines of every pair in `universe_pairs.csv` |
+| 6 | C (section 8) | One JSON file per universe, all pairs in one run |
+| 7 | D (section 9) | `universe` command compares the JSON files and names affected documents |
 
-Steps 2 to 4 do not need the Client Tools. Do them first.
+Steps 2 to 5 do not need the Client Tools, and none of them change anything on the server except creating scratch copies for `verify` (Part A). Do them first.
 
 ## 5. Machine set-up
 
@@ -114,12 +126,62 @@ Known set-up problems with the SDK on 4.3, and where to look:
 | Connection or driver errors when loading a universe | Missing JVM argument `-Dbusinessobjects.connectivity.directory="BOBJ_HOME\dataAccess\connectionServer"`. |
 | Class not found at start | The classpath needs `SL SDK\java\sl_sdk.jar` and the jars in `java\lib`. SAP note 3732550 describes the standalone Windows set-up. |
 
-## 6. Part A: first real run of the existing tool
+## 6. Part P: pair the documents by name, then Part A
+
+### Part P: `pair` command (new, read-only)
+
+```bash
+dotnet run -- pair --base-url http://SERVER:6405/biprws --user NAME --suffix _SF [--folder-id ID]
+```
+
+1. Lists the WebI documents (in `--folder-id` and its subfolders, or everywhere the user can see).
+2. Pairs `X` with `X_SF`. The suffix is an option, default `_SF`. Compare names exactly first; report a
+   match that differs only in letter case or surrounding spaces as Review, not as a pair.
+3. Writes `document_pairs.csv` with the columns `inspect` and `verify` already read from
+   `remap_results.csv` (`SourceId, CloneId, Status`, with `Status` = `Remapped`), plus `SourceName,
+   TargetName, SourceFolder, TargetFolder`. `inspect` and `verify` get a `--pairs` option that reads it;
+   `--remap-results` keeps working.
+4. Writes `unpaired.csv`: Oracle documents with no `_SF` partner, `_SF` documents with no original, and
+   names that occur more than once (which pair is meant is ambiguous; report, don't guess).
+
+Pure parts with tests: the name matcher (suffix, case, duplicates, a name that itself ends in `_SF_SF`).
+
+### Suggestions
+
+Every row in `inspect_findings.csv`, `verify_*.csv` and the universe findings gets a `Suggestion` column:
+a short, fixed text per kind of finding, kept in one table in the code (`Suggestions.cs`) with a test that
+every finding kind has one. Examples:
+
+| Finding | Suggestion |
+|---|---|
+| Free-hand SQL holds Oracle syntax Snowflake rejects (`NVL`, `DECODE`, `(+)`, `SYSDATE`, `ROWNUM`) | Name the Snowflake equivalent (`COALESCE`/`IFNULL`, `CASE`/`DECODE`, ANSI join, `CURRENT_TIMESTAMP`, `LIMIT`/`ROW_NUMBER()`) |
+| Values differ only by trailing spaces | Former Oracle `CHAR` column; trim in the universe object or compare with `Trim()` in the variable |
+| Number differs in the last decimals | Data type precision changed (`NUMBER` to `FLOAT`/`NUMBER(p,s)`); check the Snowflake column type or round in the object |
+| Dates differ by hours | Time zone or `TIMESTAMP_NTZ`/`LTZ` difference; fix the column type or the session time zone |
+| Sort order of text differs | Collation differs; set a collation on the Snowflake column or sort explicitly |
+| Object missing in the `_SF` document | Object not in the Snowflake universe or renamed; see the universe findings |
+| Colour or alerter differs | Alerter condition depends on a value that changed type; see the related data finding |
+
+Suggestions are advice in the report; the tool never applies them.
+
+### Side by side
+
+`verify` already writes `verify_html/<pair>/side_by_side.html`: both versions of each report tab, PDF and
+charts next to each other, as BO renders them. Add an `index.html` listing every pair with its worst
+finding, linking to each side-by-side page, so thousands of pairs can be browsed.
+
+### Part A: first real run of the existing tool
+
+Run on pairs from Part P. **Change `verify` first:** today it refreshes a copy of the original but the
+clone itself. For this project neither the original nor the `_SF` document may be touched, so `verify` must
+copy **both** into a scratch folder (`--target-folder-id`) and refresh only the copies. Refreshing runs the
+queries against Oracle and Snowflake but changes no data. The scratch copies can be deleted afterwards.
 
 The checks added to `inspect` and `verify` in December 2026 have only run against a stand-in server.
 The tool's README lists what is unverified. This part settles each item. Use two or three small documents.
 
-Follow "Suggested first run" in `src/WebiSourceInventory/README.md`, and record the answer to each of
+Follow "Suggested first run" in `src/WebiSourceInventory/README.md`, skipping its clone and remap steps (use Part P's
+document_pairs.csv instead), and record the answer to each of
 these as you go:
 
 | # | Question | How to tell | If the answer is no |
@@ -486,7 +548,8 @@ Code:
 
 - `src/WebiSourceInventory` has no NuGet dependencies and builds with warnings as errors. Keep both.
 - Parsers and comparers are pure static classes with tests; commands do the I/O. Follow that split.
-- Anything that changes the server is a dry run unless `--apply` is given. Parts B and D only read.
+- Anything that changes the server is a dry run unless `--apply` is given. Parts P, B and D only read.
+- The originals and the `_SF` documents are never modified, saved or refreshed in place; only scratch copies are.
 - CSV goes through `Cli.WriteCsv`, which guards against spreadsheet formula injection.
 - Passwords come from `BO_PASSWORD` or a prompt, never from an argument or a file.
 - Update the README in the same commit as the behaviour.
@@ -513,4 +576,8 @@ The assistant cannot see the server or the Client Tools. It can only work from w
 Answered in December 2026; see section 0. Copied universes, one-to-one, same names, about 100 pairs and
 thousands of documents. Still to find out on the real system: whether the Snowflake data foundation is
 single-source and uses ANSI-92 joins (it decides how joins are written and matched in Part D), and whether
-the Snowflake universe names follow a rule that `--pair-by-name` can use.
+the Snowflake universe names follow the same `_SF` rule as documents (then `--pair-by-name _SF` builds
+`universe_pairs.csv`).
+
+Answered later the same day: the project only compares. Documents are paired by name, `report1` with
+`report1_SF`; nothing is migrated (section 0).
