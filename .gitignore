@@ -3,6 +3,8 @@ bin/
 obj/
 java/target/
 .vs/
+.idea/
+*.iml
 *.user
 
 # Tool output: holds report data, SQL and prompt answers. Never commit.
