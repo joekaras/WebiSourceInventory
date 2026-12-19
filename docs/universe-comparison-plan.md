@@ -7,6 +7,23 @@ This plan is meant to be picked up on a different machine from the one the tool 
 a licensed SAP BusinessObjects BI 4.3 installation to test against. It assumes nothing beyond this
 repository.
 
+## 0. Goal and what we know about the universes
+
+The goal is to compare each Web Intelligence document's Oracle version with its Snowflake version: data,
+layout, embedded and free-hand SQL, and data types. The existing tool already does this with `inspect` and
+`verify`. Universe comparison (Parts B to D) is a supporting aid: it explains *why* a document differs and
+finds universe-level problems once instead of document by document.
+
+Answers to the questions this plan first asked (December 2026):
+
+- **Each Oracle universe has exactly one Snowflake universe** (one-to-one).
+- **The Snowflake universes were made by copying the Oracle ones and editing them.** Object IDs carry over,
+  so objects are matched by ID first (section 7, Matching).
+- **Folder and object names are the same** in both universes. A name or path difference is therefore a
+  finding, not something to tolerate.
+- **Scale: about 100 universe pairs and thousands of documents.** Every command must run over a list of
+  pairs or documents, not just one, and must be safe to re-run after a failure part-way.
+
 ## 1. Why this is needed
 
 The tool moves Web Intelligence documents from an Oracle-based universe to a Snowflake-based one and
@@ -55,12 +72,13 @@ machine is the first place that is possible.
 | Step | Part | Outcome |
 |---|---|---|
 | 1 | Machine set-up (section 5) | Repository builds, 190 tests pass, server reachable |
-| 2 | A (section 6) | Existing `inspect` and `verify` checked against the real server; README "Unverified" list resolved |
-| 3 | B (section 7) | `universe` command compares two outlines |
-| 4 | C (section 8) | One JSON file per universe |
-| 5 | D (section 9) | `universe` command compares the JSON files and names affected documents |
+| 2 | A (section 6) | Existing `inspect` and `verify` checked against the real server; README "Unverified" list resolved. **This is the main deliverable.** |
+| 3 | A, at scale (section 6) | Document comparison run over a whole universe's documents, then all of them |
+| 4 | B (section 7) | `universe` command compares the outlines of every pair in `universe_pairs.csv` |
+| 5 | C (section 8) | One JSON file per universe, all pairs in one run |
+| 6 | D (section 9) | `universe` command compares the JSON files and names affected documents |
 
-Steps 2 and 3 do not need the Client Tools. Do them first.
+Steps 2 to 4 do not need the Client Tools. Do them first.
 
 ## 5. Machine set-up
 
@@ -116,16 +134,40 @@ these as you go:
 
 Outcome of Part A: the README's "Unverified" section rewritten as facts, and any fixes committed with tests.
 
+### Part A at scale
+
+With thousands of documents, once A1 to A7 are settled on a few documents:
+
+1. Run `inspect` and `verify` over every document of **one** universe pair. Time it, and note the slowest
+   documents and any that time out.
+2. Check that a run interrupted part-way can be restarted without redoing finished documents (the way
+   `clone_map.csv` protects stage 1). If not, add that before going further.
+3. Add a roll-up: one row per document with its worst finding, so thousands of results can be sorted and
+   triaged, and one row per universe pair with counts. Write it next to the existing findings files.
+4. Then run all pairs, in batches the server tolerates. Agree the load with whoever runs the BI server.
+
 ## 7. Part B: REST outline comparison (C#)
 
 ### Command
 
 ```bash
+dotnet run -- universe --base-url http://SERVER:6405/biprws --user NAME --pairs universe_pairs.csv
 dotnet run -- universe --base-url http://SERVER:6405/biprws --user NAME --source-universe-id ORACLE_UNX_ID --target-universe-id SNOWFLAKE_UNX_ID
 ```
 
-Read-only. Two GET requests. Same common options as the other stages (`--auth`, `--out`).
+Read-only. Two GET requests per pair. Same common options as the other stages (`--auth`, `--out`).
 Universe IDs come from `GET /universes?type=unx` or from `dataproviders.csv` (`DataSourceId`).
+
+### Pairs file
+
+About 100 pairs means a pairs file, not hand-typed IDs. `universe_pairs.csv`:
+`SourceUniverseId, TargetUniverseId, Name` (the name is a label for reports). Add a `--list-universes`
+mode that writes every UNX universe's ID, name and path to `universes.csv`, so the pairs file can be built
+from it in a spreadsheet. If the Snowflake universes follow a naming rule (for example the Oracle name with
+a suffix), add `--pair-by-name SUFFIX` to build the pairs file automatically and report universes left
+unpaired.
+
+A failure on one pair is recorded in `universe_findings.csv` and the run continues with the next pair.
 
 ### REST call
 
@@ -154,15 +196,19 @@ Item types seen in the guide: `Dimension`, `Measure`, `Attribute`, `Filter`, `Hi
 
 ### Matching
 
-Match objects between the two universes by `<path>`. It is built from names and kinds, so it is the same
-in both universes when the business layer was copied. Compare paths case-sensitively first; report a
-case-only match separately.
+The Snowflake universes are copies, so match objects by `<id>` first. Then check the `<path>`: names and
+folders were kept, so for a matched ID the path must be identical. An ID match with a different path is a
+**renamed or moved** finding. Objects left unmatched by ID are then matched by path, to catch objects that
+were deleted and re-created (a new ID); report those as Review, since documents bound to the old ID will
+not remap automatically. Compare paths case-sensitively; report a case-only match separately.
 
 ### Findings
 
 | Finding | Severity | Why it matters |
 |---|---|---|
 | Object in the source universe, not in the target | High | `remap` will mark it `Not found` and removing it from documents is destructive |
+| Same ID, different path (renamed or moved) | High | Names were meant to be kept; documents and formulas that show the name change |
+| Same path, different ID (object re-created) | Review | Documents bound to the old ID may not remap |
 | Same path, different kind | High | A dimension that became a measure changes every aggregation |
 | Same path, different data type | High | Formulas, comparisons and alerters on it change behaviour |
 | Same name found under a different folder in the target | Review | Probably moved; `remap` may report `Ambiguous` |
@@ -180,6 +226,9 @@ case-only match separately.
 |---|---|
 | `universe_objects.csv` | Every object of either universe: `Path, Name, Kind, SourceId, TargetId, SourceDataType, TargetDataType, Status` |
 | `universe_findings.csv` | `Severity, Area, Item, Detail`, the same shape as `inspect_findings.csv` |
+| `universe_summary.csv` | One row per pair: `Name, SourceId, TargetId, Objects, High, Review, Info, Error` |
+
+With `--pairs`, the per-object files gain `SourceUniverse` and `TargetUniverse` columns.
 
 Exit code 1 when there is any High finding, as the other stages do.
 
@@ -199,7 +248,9 @@ Exit code 1 when there is any High finding, as the other stages do.
 - Parser: nested folders; an attribute nested under a dimension; a measure with an aggregation function;
   a filter with no data type; a namespace on the root.
 - Comparer: identical outlines give no findings; each row of the findings table above has one test;
-  an object moved to another folder is reported once as "moved", not as "missing" plus "added".
+  an object moved to another folder is reported once as "moved", not as "missing" plus "added";
+  matching by ID wins over matching by path.
+- Pairs file: parsing; a pair that fails is reported and the next pair still runs.
 
 ### Done when
 
@@ -211,7 +262,9 @@ Exit code 1 when there is any High finding, as the other stages do.
 
 ### Purpose and limits
 
-One command-line program. Input: a BI server, a user, one or more universe IDs or repository paths.
+One command-line program. Input: a BI server, a user, one or more universe IDs or repository paths, or
+`--pairs universe_pairs.csv` to extract both sides of every pair in one logon (about 200 universes).
+Skip universes whose JSON file already exists unless `--force` is given, so a long run can be restarted.
 Output: one JSON file per universe. It does not compare, does not modify anything on the server, and does
 not connect to Oracle or Snowflake.
 
@@ -348,6 +401,7 @@ Keep this shape stable; Part D reads it. Omit a field the SDK does not provide; 
 
 ```bash
 dotnet run -- universe --source-file out/universes/Sales_Oracle.universe.json --target-file out/universes/Sales_Snowflake.universe.json --name-map names.csv --mappings out/mappings.csv
+dotnet run -- universe --pairs universe_pairs.csv --universe-dir out/universes --name-map names.csv --mappings out/mappings.csv
 ```
 
 No server needed. `--source-file`/`--target-file` and `--source-universe-id`/`--target-universe-id`
@@ -454,11 +508,9 @@ Open the repository folder and say which step of section 4 you are on. Useful th
 
 The assistant cannot see the server or the Client Tools. It can only work from what is pasted.
 
-## 12. Open questions
+## 12. Answered questions
 
-- Were the Snowflake universes made by copying the Oracle ones and editing, or rebuilt? Copies keep
-  object IDs and paths, which makes matching exact. Rebuilt universes need name-based matching throughout.
-- Is the Snowflake data foundation single-source, and does it use ANSI-92 joins? That decides how joins
-  are written and so how they are matched.
-- How many universe pairs are there? One pair can be compared by hand-run commands; many pairs want a
-  small pairs file, like `clone_map.csv`.
+Answered in December 2026; see section 0. Copied universes, one-to-one, same names, about 100 pairs and
+thousands of documents. Still to find out on the real system: whether the Snowflake data foundation is
+single-source and uses ANSI-92 joins (it decides how joins are written and matched in Part D), and whether
+the Snowflake universe names follow a rule that `--pair-by-name` can use.
