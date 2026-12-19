@@ -12,4 +12,15 @@ inspect_layout/
 *.bundle
 
 # Local copies of SAP's guides. They are SAP's to publish; get them from help.sap.com.
-docs/
+docs/sbo43sp2_*
+
+# The universe extractor builds against SAP's jars. They are never committed.
+*.jar
+tools/universe-extractor/lib/
+tools/universe-extractor/build/
+
+# Universe files downloaded from a BI server.
+*.unx
+*.blx
+*.dfx
+*.cnx
